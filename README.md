@@ -1,5 +1,7 @@
 # NexHire – Recruitment Platform
 
+![NexHire recruitment platform](Gemini_Generated_Image_d0900777e15409f1.jpeg)
+
 A web platform that connects employers and candidates: structured candidate profiles, employer accounts with paid plans, and interview meetings in one place. Built with Laravel.
 
 ## Features
