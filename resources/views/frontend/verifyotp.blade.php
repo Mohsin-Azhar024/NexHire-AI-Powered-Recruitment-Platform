@@ -185,7 +185,7 @@
         <img src="storage/media/mobile.svg" alt="Mobile Illustration">
     </div>
     <div class="login-content">
-        <form id="login-form" method="post" action="">
+        <form id="login-form" method="post" action="{{ route('otp.verify') }}">
         @csrf
             <img src="/storage/media/avatar (1).svg" alt="Avatar">
             <h2 class="title">Otp Verification</h2>
@@ -197,16 +197,16 @@
                 </div>
                 <div class="div">
                     <h5>Otp</h5>
-                    <input type="otp" name="email" id="login-email" class="input" placeholder=" " required>
+                    <input type="text" name="otp" id="login-email" class="input" placeholder=" " inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required>
                     <span class="error-message" id="email-error" name="otp">Otp</span>
                 </div>
             </div>
-            <input name="email" value="{{$user->email}}" name="email">
+            <input type="hidden" name="email" value="{{ $user->email }}">
 
             <!-- Password Field -->
 
 
-            <input type="submit" class="btn" value="Login" disabled id="submit-btn">
+            <input type="submit" class="btn" value="Confirm" id="submit-btn">
         </form>
     </div>
 </div>
