@@ -546,17 +546,32 @@ class RecruitersController extends Controller
             $organizationData = DB::table('employer')
                 ->get();
 
-            $jobTitles = DB::table('employer')->pluck('tittle')->unique()->toArray();
-            $jobCategories = DB::table('employer')->pluck('job_category')->unique()->toArray();
-            $jobSkills = DB::table('employer')->pluck('skills')->unique()->toArray();
-            $jobDiscipline = DB::table('employer')->pluck('discipline')->unique()->toArray();
+            // Vocabularies come from the jobs only, so that jobs and candidates
+            // are encoded against the same columns. values() re-indexes the
+            // arrays, because unique() leaves gaps in the keys.
+            $jobTitles = $organizationData->pluck('tittle')->unique()->values()->toArray();
+            $jobCategories = $organizationData->pluck('job_category')->unique()->values()->toArray();
+            $jobSkills = $organizationData->pluck('skills')->unique()->values()->toArray();
+            $jobDiscipline = $organizationData->map(function ($org) {
+                return $org->discipline . '-' . $org->discipline_category;
+            })->unique()->values()->toArray();
 
-            $candidateJobTitles = DB::table('candidate_skill')->where('user_id', $uid)->pluck('job_title')->unique()->toArray();
-            $candidateDegrees = DB::table('candidate_certification')->where('user_id', $uid)->pluck('degree')->unique()->toArray();
-            $candidateSkills = DB::table('candidate_skill')->where('user_id', $uid)->pluck('skills')->unique()->toArray();
+            $candidateJobTitles = DB::table('candidate_skill')->where('user_id', $uid)->pluck('job_title')->unique()->values()->toArray();
+            $candidateDegrees = DB::table('candidate_certification')->where('user_id', $uid)->get()->map(function ($certification) {
+                return $certification->degree . '-' . $certification->area;
+            })->unique()->values()->toArray();
+            $candidateSkills = DB::table('candidate_skill')->where('user_id', $uid)->pluck('skills')->unique()->values()->toArray();
 
-            $processedCandidateData = self::preprocessCandidateData($uid,$candidate_reg, $candidate_certification, $candidate_experience, $candidate_skill, $candidateJobTitles, $candidateSkills, $candidateDegrees);
-            $processedOrganizationData = self::preprocessOrganizationData($organizationData, $jobTitles, $jobCategories, $jobSkills, $jobDiscipline);
+            // candidate_experience may have no "experience" (years) value
+            $candidateYears = $candidate_experience->experience ?? 0;
+            $candidateSalary = $candidate_skill->salary ?? 0;
+
+            // Shared scale, so that both sides are normalized to 0..1
+            $maxExperience = max(1, (float) $organizationData->max('experience'), (float) $candidateYears);
+            $maxSalary = max(1, (float) $organizationData->max('salary'), (float) $candidateSalary);
+
+            $processedCandidateData = self::preprocessCandidateData($uid, $candidate_certification, $candidate_experience, $candidate_skill, $jobTitles, $jobSkills, $jobDiscipline, $maxExperience, $maxSalary);
+            $processedOrganizationData = self::preprocessOrganizationData($organizationData, $jobTitles, $jobSkills, $jobDiscipline, $maxExperience, $maxSalary);
 
             $contentBasedModel = self::trainContentBasedModel($processedOrganizationData, $processedCandidateData);
             $recommendedJobs = self::recommendJobs($contentBasedModel);
@@ -570,16 +585,16 @@ class RecruitersController extends Controller
                         in_array($recommendedOrganization->skills, $candidateSkills) &&
                         in_array($recommendedOrganization->tittle, $candidateJobTitles) ||
                         in_array($recommendedOrganization->discipline . '-' . $recommendedOrganization->discipline_category, $candidateDegrees) ||
-                        $recommendedOrganization->experience >= $candidate_experience->experience ||
-                        $recommendedOrganization->salary >= $candidate_skill->salary
+                        $recommendedOrganization->experience >= $candidateYears ||
+                        $recommendedOrganization->salary >= $candidateSalary
                     )
                 ) {
-                    if($recommendedOrganization && $similarityScores && $similarityScores > $similarityThreshold){
+                    if($recommendedOrganization && $similarityScores){
                             foreach ($similarityScores as $score) {
                                 $similarityScore = floatval($score);
                                 // dd($similarityScore);
 
-                                    if ($similarityScore > 0) {
+                                    if ($similarityScore > $similarityThreshold) {
                                         $recommendedJobsDetails[] = [
                                             'id' => $recommendedOrganization->id,
                                             'title' => $recommendedOrganization->tittle,
@@ -600,7 +615,11 @@ class RecruitersController extends Controller
 
             }
 
-            // dd($recommendedJobsDetails);
+            // Best match first
+            usort($recommendedJobsDetails, function ($a, $b) {
+                return $b['similarity_score'] <=> $a['similarity_score'];
+            });
+
             return response()->json([
                 'status' => 'success',
                 'processedOrganizationData' => $processedOrganizationData,
@@ -624,70 +643,46 @@ class RecruitersController extends Controller
         }
     }
 
-    public static function preprocessOrganizationData($organizationData, $jobTitles, $jobCategories, $jobSkills, $jobDiscipline)
-{
-    $processedOrganizationData = [];
+    // Both feature vectors must keep this order:
+    // [title | skills | discipline | experience | salary]
+    public static function preprocessOrganizationData($organizationData, $jobTitles, $jobSkills, $jobDiscipline, $maxExperience, $maxSalary)
+    {
+        $processedOrganizationData = [];
 
-    // Iterate through each organization entry
-    foreach ($organizationData as $org) {
-        // Perform one-hot encoding for categorical variables
-        $encodedTittle = self::oneHotEncode($org->tittle, $jobTitles);
-        $encodedSkill = self::oneHotEncode($org->skills, $jobSkills);
-        $discipline = $org->discipline . "-" . $org->discipline_category; // Ensure proper concatenation
-        $encodedDiscipline = self::oneHotEncode($discipline, $jobDiscipline);
+        foreach ($organizationData as $org) {
+            $processedOrganizationData[$org->id] = array_merge(
+                self::oneHotEncode($org->tittle, $jobTitles),
+                self::oneHotEncode($org->skills, $jobSkills),
+                self::oneHotEncode($org->discipline . '-' . $org->discipline_category, $jobDiscipline),
+                [
+                    self::normalize($org->experience, $maxExperience),
+                    self::normalize($org->salary, $maxSalary),
+                ]
+            );
+        }
 
-        // Normalize numerical features
-        $normalizedExperience = self::normalize($org->experience);
-        $normalizedSalary = self::normalize($org->salary);
-
-        // Construct a feature vector for each organization entry
-        $featureVector = array_merge($encodedTittle, $encodedSkill, $encodedDiscipline, [$normalizedExperience, $normalizedSalary]);
-
-        // Add the feature vector to the processed data with organization ID as key
-        $processedOrganizationData[$org->id] = $featureVector;
+        return $processedOrganizationData;
     }
 
-    return $processedOrganizationData;
-}
+    public static function preprocessCandidateData($candidateId, $candidate_certification, $candidate_experience, $candidate_skill, $jobTitles, $jobSkills, $jobDiscipline, $maxExperience, $maxSalary)
+    {
+        // A missing profile section, or a value that no job uses, becomes zeros
+        $degree = $candidate_certification
+            ? $candidate_certification->degree . '-' . $candidate_certification->area
+            : null;
 
-
-public static function preprocessCandidateData($candidateId, $candidate_reg, $candidate_certification, $candidate_experience, $candidate_skill, $jobTitles, $jobSkills, $degrees)
-{
-    $processedCandidateData = [];
-
-    // Perform one-hot encoding for categorical variables
-    if ($candidate_certification) {
-        $encodedDegree = self::oneHotEncode($candidate_certification->degree, $degrees);
-    } else {
-        $encodedDegree = array_fill(0, count($degrees), 0);
+        return [
+            $candidateId => array_merge(
+                self::oneHotEncode($candidate_skill->job_title ?? null, $jobTitles),
+                self::oneHotEncode($candidate_skill->skills ?? null, $jobSkills),
+                self::oneHotEncode($degree, $jobDiscipline),
+                [
+                    self::normalize($candidate_experience->experience ?? 0, $maxExperience),
+                    self::normalize($candidate_skill->salary ?? 0, $maxSalary),
+                ]
+            ),
+        ];
     }
-
-    if ($candidate_skill) {
-        $encodedTittle = self::oneHotEncode($candidate_skill->job_title, $jobTitles);
-        $normalizedSalary = self::normalize($candidate_skill->salary);
-        $encodedSkill = self::oneHotEncode($candidate_skill->skills, $jobSkills);
-    } else {
-        // Fill with zeros if candidate_skill is not available
-        $encodedTittle = array_fill(0, count($jobTitles), 0);
-        $normalizedSalary = 0;
-        $encodedSkill = array_fill(0, count($jobSkills), 0);
-    }
-
-    if ($candidate_experience) {
-        $normalizedExperience = self::normalize($candidate_experience->experience);
-    } else {
-        $normalizedExperience = 0;
-    }
-
-    // Construct a feature vector for each candidate entry
-    $featureVector = array_merge($encodedDegree, $encodedSkill, $encodedTittle, [$normalizedSalary, $normalizedExperience]);
-
-    // Add the feature vector to the processed data with candidate ID as key
-    $processedCandidateData[$candidateId] = $featureVector;
-
-    return $processedCandidateData;
-}
-
 
 public static function oneHotEncode($category, $categories)
 {
@@ -695,7 +690,7 @@ public static function oneHotEncode($category, $categories)
     $encodedCategory = array_fill(0, count($categories), 0);
 
     // Find the index of the category and set it to 1
-    $index = array_search($category, $categories);
+    $index = array_search($category, $categories, true);
     if ($index !== false) {
         $encodedCategory[$index] = 1;
     }
@@ -704,14 +699,10 @@ public static function oneHotEncode($category, $categories)
 }
 
 
-    // Function to normalize numerical features
-    public static function normalize($value)
+    // Scale a number to 0..1. $maxValue must be the same for jobs and candidates.
+    public static function normalize($value, $maxValue)
     {
-        // Assuming normalization method here (e.g., min-max normalization)
-        $minValue = 0; // Minimum value of the feature
-        $maxValue = 100; // Maximum value of the feature
-        $normalizedValue = ($value - $minValue) / ($maxValue - $minValue);
-        return $normalizedValue;
+        return $maxValue > 0 ? (float) $value / $maxValue : 0.0;
     }
 
     public static function trainContentBasedModel($processedOrganizationData, $processedCandidateData)
@@ -754,8 +745,10 @@ public static function oneHotEncode($category, $categories)
     $candidateNorm = sqrt(array_sum(array_map(function ($x) {
         return $x * $x;
     }, $candidateFeatures)));
-    $similarity = $dotProduct / ($orgNorm * $candidateNorm);
-    return $similarity;
+    if ($orgNorm == 0 || $candidateNorm == 0) {
+        return 0.0; // empty profile or job: no similarity, and no division by zero
+    }
+    return $dotProduct / ($orgNorm * $candidateNorm);
 }
 
 public static function recommendJobs(array $contentBasedModel, int $numRecommendations = 4): array
