@@ -60,6 +60,7 @@ Route::get('/hello', function (Illuminate\Http\Request $req) {
 Route::view('/contact', 'contact')->name('contact');
 Route::post('/contact/store',[ContactController::class,'store'])->name('contact.store');
 Route::get('/otp/{id}',[RecruitersController::class,'sendOtp'])->name('otp.send');
+Route::post('/otp/verify',[RecruitersController::class,'verifyOtp'])->name('otp.verify')->middleware('throttle:10,1');
 
 
 Route::get('/organization', function (Illuminate\Http\Request $req) {
