@@ -16,9 +16,8 @@ class DemoMail extends Mailable
     /**
      * Create a new message instance.
      */
-    public function __construct()
+    public function __construct(public array $mailData)
     {
-        $this->mailData = $mailData;
     }
 
     /**
@@ -27,7 +26,7 @@ class DemoMail extends Mailable
     public function envelope(): Envelope
     {
         return new Envelope(
-            subject: 'verfification Otp',
+            subject: 'Your verification code',
         );
     }
 
