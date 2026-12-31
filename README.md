@@ -10,9 +10,11 @@ A web platform that connects employers and candidates: structured candidate prof
 - Registration and login
 - Profile with personal details, qualifications, certificates, skills and work experience
 - Separate edit pages for every profile section
+- Job recommendations based on the profile, best match first
 
 **Employers**
-- Organisation accounts and candidate search
+- Organisation accounts and job posts
+- Access to candidate profiles
 - Interview scheduling and Zoom meeting creation
 - Subscription plans with Stripe payment
 
@@ -21,15 +23,24 @@ A web platform that connects employers and candidates: structured candidate prof
 - Overview of users and employers
 
 **Platform**
-- One-time password (OTP) endpoint
+- One-time password (OTP) sent by email after registration
 - Organisation notifications
 - Contact form
+
+## How the job matching works
+
+1. Each job and the candidate profile become a vector: job title, skills, degree, experience and salary.
+2. Text fields are one-hot encoded. Experience and salary are scaled to 0–1.
+3. Cosine similarity compares the candidate with every job.
+4. Jobs that score above 0.5 and pass a rule check are listed, best match first.
+
+This is a similarity calculation, not a trained machine learning model.
 
 ## Architecture
 
 | Component | Responsibility |
 |---|---|
-| `RecruitersController` | Accounts, candidate profiles, meetings, notifications |
+| `RecruitersController` | Accounts, OTP, candidate profiles, job matching, meetings, notifications |
 | `StripePaymentController` | Plan checkout and payment |
 | `ZoomController` | Zoom meeting creation |
 | `ContactController` | Contact requests |
@@ -55,6 +66,21 @@ php artisan serve
 ```
 
 Add your own database, Stripe and Zoom credentials to `.env` first.
+
+## Tests
+
+```bash
+php artisan test
+```
+
+The tests cover registration, the emailed code, login and the job matching. They use a separate in-memory SQLite database.
+
+## Known limitations
+
+- Text fields only match when the wording is identical.
+- The profile form does not ask for years of experience yet, so this value counts as 0 in the matching.
+- Login does not check yet whether the emailed code was confirmed.
+- Zoom and Stripe have no automated tests yet.
 
 ## Author
 
